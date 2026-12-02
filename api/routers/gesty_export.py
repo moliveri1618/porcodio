@@ -5,7 +5,7 @@ import os
 import sys
 from typing import Optional
 
-from fastapi import APIRouter, Depends, HTTPException, Query, status
+from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import func, select
 from sqlmodel import Session
@@ -46,16 +46,11 @@ def verify_gesty_token(
 
 
 @router.get("/progetti", dependencies=[Depends(verify_gesty_token)])
-def get_progetti_gesty(
-    progetto_id: Optional[str] = Query(
-        None, description="Gesty project id: return only this project"
-    ),
-    db: Session = Depends(get_db),
-):
+def get_progetti_gesty(db: Session = Depends(get_db)):
     """
-    For every project imported from Gesty (progetto_id set):
-    data_rilievo_misure (first Rilievo Misure upload), tecnico, note.
-    Single query on the needed columns only, no ORM objects, no joins.
+    Every project imported from Gesty (progetto_id set) that has a
+    data_rilievo_misure (first Rilievo Misure upload), with tecnico and note.
+    Single query on the needed columns only, no ORM objects, no joins, no ordering.
     """
     stmt = select(
         Progetti.id,
@@ -63,12 +58,10 @@ def get_progetti_gesty(
         Progetti.data_rilievo_misure,
         Progetti.tecnico,
         Progetti.note,
-    ).where(func.coalesce(func.trim(Progetti.progetto_id), "") != "")
-
-    if progetto_id and progetto_id.strip():
-        stmt = stmt.where(Progetti.progetto_id == progetto_id.strip())
-
-    stmt = stmt.order_by(Progetti.id)
+    ).where(
+        Progetti.data_rilievo_misure.is_not(None),
+        func.coalesce(func.trim(Progetti.progetto_id), "") != "",
+    )
 
     rows = db.execute(stmt).all()
 
@@ -76,11 +69,7 @@ def get_progetti_gesty(
         {
             "id": row.id,
             "progetto_id": row.progetto_id,
-            "data_rilievo_misure": (
-                row.data_rilievo_misure.isoformat()
-                if row.data_rilievo_misure
-                else None
-            ),
+            "data_rilievo_misure": row.data_rilievo_misure.isoformat(),
             "tecnico": (row.tecnico or "").strip() or None,
             "note": row.note or None,
         }

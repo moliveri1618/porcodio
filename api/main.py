@@ -162,8 +162,7 @@ app.include_router(
 # External API for Gesty (own Bearer token, hidden from /docs and /openapi.json)
 app.include_router(
     gesty_export.router,
-    prefix="/ext/gesty/v1",
-    include_in_schema=False,
+    prefix="/ext/gesty/v1"
 )
 
 @app.get("/")
