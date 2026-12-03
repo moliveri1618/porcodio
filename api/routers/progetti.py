@@ -787,67 +787,63 @@ async def progetti_from_gesty_contratti_v2(
     return result
 
 
-# Update data_primo_pagamento of projects imported by contratti/v2 (new_api=True).
-# Fast path: 1 Gesty call + 1 DB read + 1 bulk update. Touches only data_primo_pagamento
-# and stato (RILIEVO IN CORSO -> ATTIVO once the payment date arrives).
-@router.get("/get_progetti_gesty/contratti/v2/aggiorna_pagamento")
-def aggiorna_data_primo_pagamento_new_api(db: Session = Depends(get_db)):
+# Sync Pagamenti (codifica): fill data_primo_pagamento from the old dip-tecnico API
+# for projects already in the DB (e.g. imported by acquisizione) that have none yet.
+# Fast path: 1 Gesty call + 1 DB read + 1 bulk update. Never creates projects and
+# never overwrites an existing payment date.
+@router.get("/get_progetti_gesty/v3/aggiorna_pagamento")
+def aggiorna_data_primo_pagamento(db: Session = Depends(get_db)):
     """
-    For every project with new_api=True, set data_primo_pagamento to the value
-    returned by Gesty when it is present and different from the DB.
-    Projects still in RILIEVO IN CORSO move to ATTIVO when Gesty has the payment date;
-    any other stato (set manually in the gestionale) is left untouched.
+    Same Gesty source and filter as get_progetti_gesty/v3 (payment in the last 90 days).
+    For every existing project with data_primo_pagamento NULL, set it from Gesty.
+    Projects still in RILIEVO IN CORSO move to ATTIVO; any other stato is left untouched.
     """
-    progetti = db.exec(
-        select(Progetti.id, Progetti.progetto_id, Progetti.data_primo_pagamento, Progetti.stato)
-        .where(Progetti.new_api == True)
-    ).all()
-    if not progetti:
-        return {"total_checked": 0, "total_updated": 0, "updated": []}
+    payload = fetch_from_gesty("dip-tecnico")
 
-    # Same Gesty filters as contratti/v2: stato DO,RM, contratti of the last 30 days
-    ninety_days_ago = datetime.now().date() - timedelta(days=90)
-    payload = fetch_contratti_filtrati_from_gesty(
-        stato_ordine="DO,RM",
-        data_contratto_da=ninety_days_ago.isoformat(),
-    )
+    ninety_days_ago = datetime.now() - timedelta(days=90)
     pagamenti = {}
     for item in payload:
         prj = item.get("Progetto") or {}
         pid = str(prj.get("id") or "").strip()
         raw = (prj.get("data_primo_pagamento") or "").strip()
-        if pid and raw:
-            pagamenti[pid] = raw
+        if not pid or not raw:
+            continue
+        try:
+            data = datetime.strptime(raw, "%Y-%m-%d")
+        except ValueError:
+            continue
+        if data >= ninety_days_ago:
+            pagamenti[pid] = data
+
+    if not pagamenti:
+        return {"total_checked": 0, "total_updated": 0, "updated": []}
+
+    progetti = db.exec(
+        select(Progetti.id, Progetti.progetto_id, Progetti.stato).where(
+            Progetti.progetto_id.in_(list(pagamenti)),
+            Progetti.data_primo_pagamento.is_(None),
+        )
+    ).all()
 
     updates = []
     updated = []
-    for db_id, progetto_id, current, stato in progetti:
-        raw = pagamenti.get(str(progetto_id or "").strip())
-        if not raw:
-            continue
-        try:
-            new_date = datetime.strptime(raw, "%Y-%m-%d")
-        except ValueError:
-            continue
-        cambia_stato = (stato or "").strip().upper() == STATO_RILIEVO_IN_CORSO
-        if current != new_date or cambia_stato:
-            row = {"id": db_id, "data_primo_pagamento": new_date}
-            if cambia_stato:
-                row["stato"] = "ATTIVO"
-            updates.append(row)
-            updated.append({
-                "progetto_id": progetto_id,
-                "old": current.date().isoformat() if current else None,
-                "new": raw,
-                "stato": row.get("stato", stato),
-            })
+    for db_id, progetto_id, stato in progetti:
+        row = {"id": db_id, "data_primo_pagamento": pagamenti[progetto_id]}
+        if (stato or "").strip().upper() == STATO_RILIEVO_IN_CORSO:
+            row["stato"] = "ATTIVO"
+        updates.append(row)
+        updated.append({
+            "progetto_id": progetto_id,
+            "new": row["data_primo_pagamento"].date().isoformat(),
+            "stato": row.get("stato", stato),
+        })
 
     if updates:
         db.execute(update(Progetti), updates)  # bulk UPDATE by primary key
         db.commit()
 
     return {
-        "total_checked": len(progetti),
+        "total_checked": len(pagamenti),
         "total_updated": len(updates),
         "updated": updated,
     }
