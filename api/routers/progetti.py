@@ -1772,20 +1772,30 @@ def read_progetti_new_api_v1(
 
     stato_upper = func.upper(func.coalesce(Progetti.stato, ""))
 
-    # BLOCCATO first (in acquisizione shown only with the "Show Bloccato" toggle),
-    # then IN ATTESA, ATTESA, ATTESA PAGAMENTO, then the remaining stati
-    stato_priority = case(
-        (stato_upper == "BLOCCATO", 1),
-        (stato_upper == "IN ATTESA", 2),
-        (stato_upper == "ATTESA", 3),
-        (stato_upper == "ATTESA PAGAMENTO", 4),
-        (stato_upper == "VALIDATO", 5),
-        (stato_upper == "INVIATO", 6),
-        (stato_upper == STATO_RILIEVO_IN_CORSO, 7),
-        (stato_upper == "ATTIVO", 8),
-        (stato_upper == "SOSPESO", 9),
-        else_=999,
-    )
+    # The frontend sends data_primo_pagamento=false for acquisizione, true for codifica.
+    if data_primo_pagamento is False:
+        # acquisizione: BLOCCATO, RILIEVO IN CORSO, (IN) ATTESA, ATTESA PAGAMENTO;
+        # unknown stati go with RILIEVO IN CORSO, which is how the frontend shows them.
+        # Inside each stato newest project first.
+        stato_priority = case(
+            (stato_upper == "BLOCCATO", 1),
+            (stato_upper.in_(["ATTESA", "IN ATTESA"]), 3),
+            (stato_upper == "ATTESA PAGAMENTO", 4),
+            else_=2,
+        )
+        date_order = Progetti.data_creazione.desc().nullslast()
+    else:
+        # codifica: VALIDATO, SOSPESO, INVIATO, ATTESA, ATTIVO, then the rest.
+        # Inside each stato oldest payment first.
+        stato_priority = case(
+            (stato_upper == "VALIDATO", 1),
+            (stato_upper == "SOSPESO", 2),
+            (stato_upper == "INVIATO", 3),
+            (stato_upper == "ATTESA", 4),
+            (stato_upper == "ATTIVO", 5),
+            else_=999,
+        )
+        date_order = Progetti.data_primo_pagamento.asc().nullslast()
 
     is_completed_expr = and_(
         func.coalesce(Progetti.status_percent, 0) == 100,
@@ -1868,15 +1878,8 @@ def read_progetti_new_api_v1(
             Progetti.data_creazione.asc().nullslast(),  # tie-breaker
         ]
     else:
-        # stato hierarchy first; inside the same stato oldest payment first.
-        # Projects without payment date (acquisizione) fall back to data_creazione;
-        # id keeps the order stable across pages.
-        order_by_clause = [
-            stato_priority.asc(),
-            Progetti.data_primo_pagamento.asc().nullslast(),
-            Progetti.data_creazione.asc().nullslast(),
-            Progetti.id.asc(),
-        ]
+        # id keeps the order stable across pages
+        order_by_clause = [stato_priority.asc(), date_order, Progetti.id.asc()]
 
     stmt = (
         select(Progetti)
