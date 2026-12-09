@@ -41,6 +41,7 @@ class ProgettiCreate(BaseModel):
     status_percent: Optional[float] = None
     upload_id: Optional[str] = None
     upload_id_progetto_files: Optional[str] = None
+    contratti_extra: Optional[str] = None
     new_api: Optional[bool] = False
 
 
@@ -84,4 +85,5 @@ class ProgettiUpdate(BaseModel):
     fornitori: Optional[List[FornitoreLinkData]] = None
     upload_id: Optional[str] = None
     upload_id_progetto_files: Optional[str] = None
+    contratti_extra: Optional[str] = None
     new_api: Optional[bool] = None

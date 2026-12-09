@@ -37,6 +37,7 @@ class Progetti(SQLModel, table=True):
     )
     upload_id: Optional[str] = Field(default=None,nullable=True,index=True)
     upload_id_progetto_files: Optional[str] = Field(default=None,nullable=True,index=True)
+    contratti_extra: Optional[str] = Field(default=None, nullable=True)  # extra contract files (S3 keys joined by "|"), never parsed
     new_api: Optional[bool] = Field(default=False, nullable=True)  # True if imported from Gesty contratti v2 (stato DO,RM)
 
     cliente: Optional["Cliente"] = Relationship(back_populates="progetti")    
