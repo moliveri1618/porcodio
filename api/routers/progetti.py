@@ -622,12 +622,12 @@ async def progetti_from_gesty_v3(db: Session = Depends(get_db)):
     }
 
 
-# Stato of new_api projects still without data_primo_pagamento (same value used by the frontend)
+# Stato of projects still without data_primo_pagamento (same value used by the frontend)
 STATO_RILIEVO_IN_CORSO = "RILIEVO IN CORSO"
 
 
 # Get contratti from gesty: stato DO,RM, contratti of the last 90 days.
-# Existing projects are skipped before any processing; new ones are created with new_api=True.
+# Existing projects are skipped before any processing; new ones are created (new_api stays False).
 @router.get("/get_progetti_gesty/contratti/v2")
 async def progetti_from_gesty_contratti_v2(
     limit: int = Query(20, ge=1, description="Max new projects processed per call"),
@@ -702,7 +702,6 @@ async def progetti_from_gesty_contratti_v2(
     created_without_payment_date = []
     for i, body in enumerate(progetti_payload, start=1):
         print(f"[contratti/v2] {i}/{len(progetti_payload)} progetto {body.get('progetto_id')}", flush=True)
-        body["new_api"] = True
         without_payment_date = not body.get("data_creazione")
         if without_payment_date:
             body["data_creazione"] = import_date
@@ -1348,7 +1347,10 @@ def _parse_iso_date(value: str | None):
 # Excel of the projects selected in the frontend: the body is the list of items
 # shown in the table (/progetti/v2 or /progetti/new_api/v1). Data comes from the body.
 @router.post("/export-excel-progetti-selezionati")
-def export_excel_progetti_selezionati(projects: List[ProgettoSelezionatoExport]):
+def export_excel_progetti_selezionati(
+    projects: List[ProgettoSelezionatoExport],
+    db: Session = Depends(get_db),
+):
 
     if not projects:
         raise HTTPException(status_code=400, detail="Nessun progetto da esportare")
@@ -1465,6 +1467,12 @@ def export_excel_progetti_selezionati(projects: List[ProgettoSelezionatoExport])
     output = BytesIO()
     wb.save(output)
     output.seek(0)
+
+    # new_api now marks projects already exported (greyed out in the frontend)
+    exported_ids = [p.id for p in projects if p.id is not None]
+    if exported_ids:
+        db.exec(update(Progetti).where(Progetti.id.in_(exported_ids)).values(new_api=True))
+        db.commit()
 
     return StreamingResponse(
         output,
