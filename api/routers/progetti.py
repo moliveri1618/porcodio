@@ -89,7 +89,22 @@ def has_any_file_V2(arr):
     return False
 
 
+def _link_importo(f, previous: dict):
+    """importo from the payload; if the frontend did not send it, keep the saved one."""
+    if "importo" in getattr(f, "model_fields_set", ()):
+        return f.importo
+    return previous.get(int(f.fornitore_id))
+
+
 def _replace_fornitori_links(db: Session, progetto_pk: int, fornitori_payload: list):
+
+    previous_importi = dict(
+        db.exec(
+            select(ProgettoFornitoreLink.fornitore_id, ProgettoFornitoreLink.importo).where(
+                ProgettoFornitoreLink.progetto_id == progetto_pk
+            )
+        ).all()
+    )
 
     # delete existing links
     db.query(ProgettoFornitoreLink).filter(
@@ -141,6 +156,7 @@ def _replace_fornitori_links(db: Session, progetto_pk: int, fornitori_payload: l
                 if f.prodotti_fornitore
                 else []
             ),
+            importo=_link_importo(f, previous_importi),
         )
 
         db.add(link)
@@ -407,6 +423,7 @@ def create_progetto(progetto: ProgettiCreate, db: Session = Depends(get_db)):
                 if f.prodotti_fornitore
                 else []
             ),
+            importo=f.importo,
         )
         db.add(link)
 
@@ -587,10 +604,15 @@ async def progetti_from_gesty_v3(db: Session = Depends(get_db)):
                         )
                     ).all()
 
+                    # supplier costs, only when their sum matches IMPONIBILE
+                    importi = (parsed_results.get("ImportiFornitori") or {}).get("importi") or {}
+
                     for link in links:
                         if link.fornitore_id in prodotti_by_fornitore:
                             link.prodotti_fornitore = prodotti_by_fornitore[link.fornitore_id]
-                            db.add(link)
+                        if link.fornitore_id in importi:
+                            link.importo = importi[link.fornitore_id]
+                        db.add(link)
 
                     db.commit()
 
@@ -775,10 +797,15 @@ async def progetti_from_gesty_contratti_v2(
                         )
                     ).all()
 
+                    # supplier costs, only when their sum matches IMPONIBILE
+                    importi = (parsed_results.get("ImportiFornitori") or {}).get("importi") or {}
+
                     for link in links:
                         if link.fornitore_id in prodotti_by_fornitore:
                             link.prodotti_fornitore = prodotti_by_fornitore[link.fornitore_id]
-                            db.add(link)
+                        if link.fornitore_id in importi:
+                            link.importo = importi[link.fornitore_id]
+                        db.add(link)
 
                     db.commit()
 
@@ -2347,6 +2374,7 @@ def update_progetto(
                 ProgettoFornitoreLink.progetto_id == progetto_id
             )
         ).all()
+        previous_importi = {link.fornitore_id: link.importo for link in existing_links}
         for link in existing_links:
             db.delete(link)
 
@@ -2366,6 +2394,7 @@ def update_progetto(
                     if f.prodotti_fornitore
                     else []
                 ),
+                importo=_link_importo(f, previous_importi),
             )
             db.add(new_link)
 
@@ -2560,6 +2589,26 @@ def recalc_status_percent_one(project_id: int, db: Session = Depends(get_db)):
 DATI_CANTIERE_FORNITORE_ID = 2
 
 
+def split_importo(old: Progetti, ids: set):
+    """
+    importo of the new project = parsed cost of the moved suppliers, the original keeps
+    the rest; importo_parz is split in the same ratio.
+    Returns (importo_new, importo_old, parz_new, parz_old).
+    If a moved supplier has no parsed cost, both keep the full importo (old behaviour,
+    sums over projects count it twice).
+    """
+    moved = [l for l in old.fornitori_links if l.fornitore_id in ids]
+    if not old.importo or any(l.importo is None for l in moved):
+        return old.importo, old.importo, old.importo_parz, old.importo_parz
+
+    importo_new = round(sum(l.importo for l in moved), 2)
+    importo_old = round(old.importo - importo_new, 2)
+    if old.importo_parz is None:
+        return importo_new, importo_old, None, None
+    parz_new = round(old.importo_parz * importo_new / old.importo, 2)
+    return importo_new, importo_old, parz_new, round(old.importo_parz - parz_new, 2)
+
+
 @router.post("/{id}/split")
 def split_progetto(id: int, body: ProgettoSplitRequest, db: Session = Depends(get_db)):
     """
@@ -2592,6 +2641,8 @@ def split_progetto(id: int, body: ProgettoSplitRequest, db: Session = Depends(ge
             detail="Il progetto originale resterebbe senza fornitori",
         )
 
+    importo_new, importo_old, parz_new, parz_old = split_importo(old, ids)
+
     try:
         # 1. new project: copy of the original
         new = Progetti(
@@ -2605,15 +2656,16 @@ def split_progetto(id: int, body: ProgettoSplitRequest, db: Session = Depends(ge
             data_creazione=old.data_creazione,
             data_cambiamento_stato=old.data_cambiamento_stato,
             data_primo_pagamento=old.data_primo_pagamento,
-            # same importo as the original (note: sums over projects count it twice)
-            importo=old.importo,
-            importo_parz=old.importo_parz,
+            importo=importo_new,
+            importo_parz=parz_new,
             upload_id=old.upload_id,
             upload_id_progetto_files=old.upload_id_progetto_files,
             contratti_extra=old.contratti_extra,
             new_api=old.new_api,
         )
         db.add(new)
+        old.importo, old.importo_parz = importo_old, parz_old
+        db.add(old)
         db.flush()  # get new.id without committing
         old_id, new_id = old.id, new.id
 
@@ -2659,6 +2711,7 @@ def split_progetto(id: int, body: ProgettoSplitRequest, db: Session = Depends(ge
                 "status_percent": p.status_percent,
                 "taglia_progetto": p.taglia_progetto,
                 "fornitori": sorted(l.fornitore_id for l in p.fornitori_links),
+                "importo": p.importo,
             }
 
         db.commit()

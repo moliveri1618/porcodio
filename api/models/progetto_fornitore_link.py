@@ -38,7 +38,10 @@ class ProgettoFornitoreLink(SQLModel, table=True):
         description="List of products provided by the supplier with quantity"
     )
     
-    note: Optional[str] = Field(default=None, nullable=True) 
-    
+    note: Optional[str] = Field(default=None, nullable=True)
+
+    # supplier cost parsed from the contract (sum of its article prices), None if unknown
+    importo: Optional[float] = Field(default=None, nullable=True)
+
     progetto: Optional["Progetti"] = Relationship(back_populates="fornitori_links")
     fornitore: Optional["Fornitore"] = Relationship(back_populates="progetti_links")

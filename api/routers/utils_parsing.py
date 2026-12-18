@@ -238,17 +238,55 @@ def append_object(all_obj, res, n_obj):
 ########### FORNITORI PARSING ##############
 ############################################
 
+# Article price line: "€ 1.234,56", also glued to a page marker ("Page 2/8€ 0,00")
+PREZZO_ARTICOLO_RE = re.compile(r"€\s*(\d{1,3}(?:\.\d{3})*,\d{2})$")
+
+
+def euro_to_float(value: str) -> float:
+    """'1.234,56' -> 1234.56"""
+    return float(value.replace("€", "").replace(".", "").replace(",", ".").strip())
+
+
+def assign_group_price(group: list[dict], prezzo: float):
+    """
+    A price in the contract closes a group of consecutive article blocks
+    (e.g. 4 Infisso blocks + one subtotal). Each block gets an "importo".
+    """
+    if not group:
+        return
+    fornitori = {b.get("Fornitore") for b in group}
+    if len(fornitori) > 1:
+        # shortcut: mixed-supplier group (never seen in contracts), the whole price goes
+        # to the first block; the IMPONIBILE check still holds. Split by rule if it shows up.
+        print(f"[pdf_rules2] price {prezzo} shared by suppliers {fornitori}", flush=True)
+    for j, block in enumerate(group):
+        block["importo"] = prezzo if j == 0 else 0.0
+
+
 def pdf_rules2(context2):
     lines = context2.split("\n")
     all_obj = []
     res = {}
     n_obj = 1
     flag_specifiche_condizioni = 0
+    group_start = 0  # first block not priced yet
 
     for i in range(len(lines)):
         line = lines[i].strip()
 
         if line == "":
+            continue
+
+        prezzo = (
+            PREZZO_ARTICOLO_RE.search(line)
+            if not flag_specifiche_condizioni and not line.startswith("●")
+            else None
+        )
+        if prezzo:
+            append_object(all_obj, res, n_obj)
+            res = {}
+            assign_group_price(all_obj[group_start:], euro_to_float(prezzo.group(1)))
+            group_start = len(all_obj)
             continue
 
         if line.startswith("●") and "(" in line:
@@ -278,6 +316,38 @@ def pdf_rules2(context2):
     append_object(all_obj, res, n_obj)
 
     return {"fornitori": all_obj}
+
+
+def build_importi_fornitori(fornitori, imponibile):
+    """
+    Cost per supplier = sum of its article prices. Returned only when the sum
+    matches the contract IMPONIBILE, otherwise None (never save wrong costs).
+    """
+    importi = {}
+    for f in fornitori:
+        fid = f.get("fornitore_id")
+        if fid and f.get("importo") is not None:
+            importi[fid] = round(importi.get(fid, 0.0) + f["importo"], 2)
+
+    totale = round(sum(importi.values()), 2)
+    try:
+        imponibile = round(float(imponibile), 2)
+    except (TypeError, ValueError):
+        imponibile = None
+
+    ok = bool(importi) and imponibile is not None and abs(totale - imponibile) < 0.01
+    if not ok:
+        print(
+            f"[parsing] importi fornitori {totale} != imponibile {imponibile}, ignored",
+            flush=True,
+        )
+
+    return {
+        "importi": importi if ok else None,
+        "totale_fornitori": totale,
+        "imponibile": imponibile,
+        "ok": ok,
+    }
 
 ############################################
 ########### CLIENTE PROJ PARSING ###########

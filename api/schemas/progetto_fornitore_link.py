@@ -12,6 +12,7 @@ class ProgettoFornitoreLinkCreate(BaseModel):
     fornitore_id: int
     contratti: Optional[List[FileInfo]] = []
     rilievi_misure: Optional[List[FileInfo]] = []
+    importo: Optional[float] = None
 
 class ProgettoFornitoreLinkRead(ProgettoFornitoreLinkCreate):
     pass 

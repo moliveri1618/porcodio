@@ -16,8 +16,9 @@ class FornitoreLinkData(BaseModel):
     fornitore_id: int
     contratti: Optional[List[FileInfo]] = []
     rilievi_misure: Optional[List[FileInfo]] = []
-    prodotti_fornitore: Optional[List[ProdottoFornitore]] = []  
-    note: Optional[str] = None 
+    prodotti_fornitore: Optional[List[ProdottoFornitore]] = []
+    note: Optional[str] = None
+    importo: Optional[float] = None  # not sent -> existing value is kept
 
 
 class ProgettiCreate(BaseModel):

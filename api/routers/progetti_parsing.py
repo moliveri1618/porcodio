@@ -26,6 +26,10 @@ def group_fornitori_by_design(fornitori_data_w_ids):
             grouped[key]["Quantita"] = int(f.get("Quantita") or 1)
         else:
             grouped[key]["Quantita"] += int(f.get("Quantita") or 1)
+            if f.get("importo") is not None:
+                grouped[key]["importo"] = round(
+                    (grouped[key].get("importo") or 0.0) + f["importo"], 2
+                )
 
     return list(grouped.values())
 
@@ -112,6 +116,10 @@ def parse_contratto_text_v2(
         "Progetto": progetto_info["Progetto"],
         "Fornitori": fornitori_data_w_ids,
         "SchedeTecniche": schede_tecniche_result,
+        # {"importi": {fornitore_id: euro} | None, "totale_fornitori", "imponibile", "ok"}
+        "ImportiFornitori": build_importi_fornitori(
+            fornitori_data_w_ids, progetto_info["Progetto"].get("importo")
+        ),
     }
 
     return result
