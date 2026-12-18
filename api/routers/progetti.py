@@ -647,6 +647,9 @@ async def progetti_from_gesty_v3(db: Session = Depends(get_db)):
 # Stato of projects still without data_primo_pagamento (same value used by the frontend)
 STATO_RILIEVO_IN_CORSO = "RILIEVO IN CORSO"
 
+# Tecnico cleared when a project moves to codifica (gets its first payment date)
+TECNICO_CLEARED_IN_CODIFICA = "tigullio design"
+
 
 def _fornitore_0_to_altro(suppliers: dict, altro_id: int) -> dict:
     """Gesty suppliers with id 0 (no real supplier, e.g. "Servizi accessori") become one ALTRO
@@ -859,6 +862,7 @@ def aggiorna_data_primo_pagamento(db: Session = Depends(get_db)):
     when both have a date. Only payments of the last 90 days are used.
     For every existing project with data_primo_pagamento NULL, set it from Gesty.
     Projects still in RILIEVO IN CORSO move to ATTIVO; any other stato is left untouched.
+    Projects with tecnico Tigullio Design get an empty tecnico.
     """
     ninety_days_ago = datetime.now() - timedelta(days=90)
 
@@ -896,7 +900,7 @@ def aggiorna_data_primo_pagamento(db: Session = Depends(get_db)):
         return {"total_checked": 0, "total_updated": 0, "updated": [], "contratti_error": contratti_error}
 
     progetti = db.exec(
-        select(Progetti.id, Progetti.progetto_id, Progetti.stato).where(
+        select(Progetti.id, Progetti.progetto_id, Progetti.stato, Progetti.tecnico).where(
             Progetti.progetto_id.in_(list(pagamenti)),
             Progetti.data_primo_pagamento.is_(None),
         )
@@ -904,15 +908,18 @@ def aggiorna_data_primo_pagamento(db: Session = Depends(get_db)):
 
     updates = []
     updated = []
-    for db_id, progetto_id, stato in progetti:
+    for db_id, progetto_id, stato, tecnico in progetti:
         row = {"id": db_id, "data_primo_pagamento": pagamenti[progetto_id]}
         if (stato or "").strip().upper() == STATO_RILIEVO_IN_CORSO:
             row["stato"] = "ATTIVO"
+        if (tecnico or "").strip().lower() == TECNICO_CLEARED_IN_CODIFICA:
+            row["tecnico"] = ""
         updates.append(row)
         updated.append({
             "progetto_id": progetto_id,
             "new": row["data_primo_pagamento"].date().isoformat(),
             "stato": row.get("stato", stato),
+            "tecnico": row.get("tecnico", tecnico),
         })
 
     if updates:
@@ -2357,6 +2364,7 @@ def update_progetto(
 
     # Update base fields
     progetto_data = progetto_update.dict(exclude_unset=True, exclude={"fornitori"})
+    had_pagamento = progetto.data_primo_pagamento is not None
 
     # data_rilievo_misure records the FIRST Rilievo Misure upload: never overwrite it
     if progetto.data_rilievo_misure is not None:
@@ -2364,6 +2372,14 @@ def update_progetto(
 
     for key, value in progetto_data.items():
         setattr(progetto, key, value)
+
+    # first payment date = moves to codifica: clear the Tigullio Design tecnico
+    if (
+        not had_pagamento
+        and progetto.data_primo_pagamento is not None
+        and (progetto.tecnico or "").strip().lower() == TECNICO_CLEARED_IN_CODIFICA
+    ):
+        progetto.tecnico = ""
     db.add(progetto)
 
     # Update fornitori links if provided
