@@ -626,8 +626,26 @@ async def progetti_from_gesty_v3(db: Session = Depends(get_db)):
 STATO_RILIEVO_IN_CORSO = "RILIEVO IN CORSO"
 
 
+def _fornitore_0_to_altro(suppliers: dict, altro_id: int) -> dict:
+    """Gesty suppliers with id 0 (no real supplier, e.g. "Servizi accessori") become one ALTRO
+    entry; their prodotti are merged (also into an ALTRO already in the list: one link per fornitore)."""
+    out = {}
+    altro = None
+    for name, f in suppliers.items():
+        f = f or {}
+        if str(f.get("id")) in ("0", str(altro_id)):
+            if altro is None:
+                altro = {"id": str(altro_id), "prodotti": []}
+                out["ALTRO"] = altro
+            altro["prodotti"] += f.get("prodotti") or []
+        else:
+            out[name] = f
+    return out
+
+
 # Get contratti from gesty: stato DO,RM, contratti of the last 90 days.
 # Existing projects are skipped before any processing; new ones are created (new_api stays False).
+# Suppliers with id 0 are assigned to the ALTRO fornitore (skipped only if ALTRO is not in the DB).
 @router.get("/get_progetti_gesty/contratti/v2")
 async def progetti_from_gesty_contratti_v2(
     limit: int = Query(20, ge=1, description="Max new projects processed per call"),
@@ -660,11 +678,19 @@ async def progetti_from_gesty_contratti_v2(
         else set()
     )
 
+    # ALTRO fornitore, used for Gesty suppliers with id 0
+    altro_id = db.exec(
+        select(Fornitore.id)
+        .where(func.upper(func.trim(Fornitore.nome_cliente)) == "ALTRO")
+        .order_by(Fornitore.id)
+    ).first()
+
     # 2. Keep only new, importable projects
     new_payload = []
     skipped_existing = []
     skipped_no_id = 0
     skipped_fornitore_0 = []
+    fornitore_0_to_altro = []
 
     for item in payload:
         project = item.get("Progetto") or {}
@@ -676,19 +702,24 @@ async def progetti_from_gesty_contratti_v2(
         if project_id in existing_ids:
             skipped_existing.append(project_id)
             continue
-        # Skip projects containing supplier ID 0
+        # Supplier ID 0 -> ALTRO (skip the project only if ALTRO is missing)
         suppliers = project.get("fornitori") or {}
         if isinstance(suppliers, dict) and any(
             str((f or {}).get("id")) == "0" for f in suppliers.values()
         ):
-            skipped_fornitore_0.append(project_id)
-            continue
+            if altro_id is None:
+                skipped_fornitore_0.append(project_id)
+                continue
+            project["fornitori"] = _fornitore_0_to_altro(suppliers, altro_id)
+            fornitore_0_to_altro.append(project_id)
 
         new_payload.append(item)
 
     # Process at most `limit` new projects per call
     remaining = max(len(new_payload) - limit, 0)
     new_payload = new_payload[:limit]
+    processed_ids = {str(i["Progetto"].get("id")).strip() for i in new_payload}
+    fornitore_0_to_altro = [p for p in fornitore_0_to_altro if p in processed_ids]
 
     # 3. Process only the new projects
     new_payload = attach_file_links(new_payload)
@@ -783,6 +814,7 @@ async def progetti_from_gesty_contratti_v2(
         "skipped_no_id": skipped_no_id,
         "created_without_payment_date": created_without_payment_date,
         "skipped_fornitore_0": skipped_fornitore_0,
+        "fornitore_0_to_altro": fornitore_0_to_altro,
     }
     # pprint({k: v for k, v in result.items() if k != "created"})
     return result
