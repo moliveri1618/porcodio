@@ -820,36 +820,53 @@ async def progetti_from_gesty_contratti_v2(
     return result
 
 
-# Sync Pagamenti (codifica): fill data_primo_pagamento from the old dip-tecnico API
+# Sync Pagamenti (codifica): fill data_primo_pagamento from Gesty (dip-tecnico + contratti)
 # for projects already in the DB (e.g. imported by acquisizione) that have none yet.
-# Fast path: 1 Gesty call + 1 DB read + 1 bulk update. Never creates projects and
+# Fast path: 2 Gesty calls + 1 DB read + 1 bulk update. Never creates projects and
 # never overwrites an existing payment date.
 @router.get("/get_progetti_gesty/v3/aggiorna_pagamento")
 def aggiorna_data_primo_pagamento(db: Session = Depends(get_db)):
     """
-    Same Gesty source and filter as get_progetti_gesty/v3 (payment in the last 90 days).
+    Payment dates come from two Gesty sources: dip-tecnico (as get_progetti_gesty/v3) and
+    contratti (as contratti/v2: stato DO,RM, contracts of the last 90 days); dip-tecnico wins
+    when both have a date. Only payments of the last 90 days are used.
     For every existing project with data_primo_pagamento NULL, set it from Gesty.
     Projects still in RILIEVO IN CORSO move to ATTIVO; any other stato is left untouched.
     """
-    payload = fetch_from_gesty("dip-tecnico")
-
     ninety_days_ago = datetime.now() - timedelta(days=90)
-    pagamenti = {}
-    for item in payload:
-        prj = item.get("Progetto") or {}
-        pid = str(prj.get("id") or "").strip()
-        raw = (prj.get("data_primo_pagamento") or "").strip()
-        if not pid or not raw:
-            continue
-        try:
-            data = datetime.strptime(raw, "%Y-%m-%d")
-        except ValueError:
-            continue
-        if data >= ninety_days_ago:
-            pagamenti[pid] = data
+
+    def _pagamenti(payload) -> dict:
+        out = {}
+        for item in payload or []:
+            prj = item.get("Progetto") or {}
+            pid = str(prj.get("id") or "").strip()
+            raw = (prj.get("data_primo_pagamento") or "").strip()
+            if not pid or not raw:
+                continue
+            try:
+                data = datetime.strptime(raw, "%Y-%m-%d")
+            except ValueError:
+                continue
+            if data >= ninety_days_ago:
+                out[pid] = data
+        return out
+
+    # contratti is an extra source: if it fails, the sync still runs on dip-tecnico
+    contratti_error = None
+    try:
+        pagamenti = _pagamenti(
+            fetch_contratti_filtrati_from_gesty(
+                stato_ordine="DO,RM",
+                data_contratto_da=ninety_days_ago.date().isoformat(),
+            )
+        )
+    except HTTPException as e:
+        contratti_error = str(e.detail)
+        pagamenti = {}
+    pagamenti.update(_pagamenti(fetch_from_gesty("dip-tecnico")))
 
     if not pagamenti:
-        return {"total_checked": 0, "total_updated": 0, "updated": []}
+        return {"total_checked": 0, "total_updated": 0, "updated": [], "contratti_error": contratti_error}
 
     progetti = db.exec(
         select(Progetti.id, Progetti.progetto_id, Progetti.stato).where(
@@ -879,6 +896,7 @@ def aggiorna_data_primo_pagamento(db: Session = Depends(get_db)):
         "total_checked": len(pagamenti),
         "total_updated": len(updates),
         "updated": updated,
+        "contratti_error": contratti_error,
     }
 
 
